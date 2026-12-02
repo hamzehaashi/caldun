@@ -58,3 +58,5 @@ The financial-data selection and DCF engine are kept outside React so they can b
 Configure `SEC_USER_AGENT` for the Functions runtime with an application name and monitored contact. Configure a new, randomly generated `SEC_BRIDGE_TOKEN` as a **secret** in Functions, for the intended Netlify deploy context. Never put this value in GitHub source, browser code, or a public log. The Next API and the Edge Function both read that context’s one value.
 
 Each Netlify build pins the SEC bridge to the project’s own immutable deploy origin, rather than borrowing the currently published production bridge. The bridge response is private and not cacheable; normalized public facts are cached on the public API. A ready preview without runtime variables does **not** establish SEC connectivity. Verify the deploy commit and real annual filings for AAPL, MSFT and WMT before promoting. If SEC declines access, do not retry that denial; the local JSON importer remains available.
+
+After changing Netlify runtime variables, redeploy the intended context before checking `/api/health` and real ticker requests. Previously built deploy permalinks may still use the old configuration.
