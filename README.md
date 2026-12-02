@@ -52,3 +52,9 @@ The financial-data selection and DCF engine are kept outside React so they can b
 - Change the selected scenario in the workspace, edit its assumptions in Forecast, and compare Base, Bear, and Bull in Valuation. Cases start from the same seeded inputs; no case is represented as a prediction.
 - Scenario assumptions and memo text are saved in this browser for each issuer/ticker. Export research as CSV to take the filing data, inputs, outputs and memo with you. This is not synchronized account storage.
 - A healthy release needs successful real-ticker tests on Netlify. A ready deployment, locally imported filing, or local test pass does not prove hosted SEC connectivity.
+
+### Netlify SEC transport
+
+Configure `SEC_USER_AGENT` for the Functions runtime with an application name and monitored contact. Configure a new, randomly generated `SEC_BRIDGE_TOKEN` as a **secret** in Functions, for the intended Netlify deploy context. Never put this value in GitHub source, browser code, or a public log. The Next API and the Edge Function both read that context’s one value.
+
+Each Netlify build pins the SEC bridge to the project’s own immutable deploy origin, rather than borrowing the currently published production bridge. The bridge response is private and not cacheable; normalized public facts are cached on the public API. A ready preview without runtime variables does **not** establish SEC connectivity. Verify the deploy commit and real annual filings for AAPL, MSFT and WMT before promoting. If SEC declines access, do not retry that denial; the local JSON importer remains available.

@@ -34,7 +34,6 @@ function upstreamFor(resource: string | null, cik: string | null) {
   if (resource === 'tickers') {
     return {
       url: `${SEC_WEB_BASE}/files/company_tickers.json`,
-      cacheControl: 'public, s-maxage=604800, stale-while-revalidate=2592000',
     };
   }
 
@@ -42,7 +41,6 @@ function upstreamFor(resource: string | null, cik: string | null) {
     if (!cik || !/^\d{10}$/.test(cik)) return null;
     return {
       url: `${SEC_DATA_BASE}/api/xbrl/companyfacts/CIK${cik}.json`,
-      cacheControl: 'public, s-maxage=21600, stale-while-revalidate=86400',
     };
   }
 
@@ -74,11 +72,10 @@ async function fetchSec(url: string): Promise<Response> {
       const thresholdExceeded = lastBody.includes('Request Rate Threshold Exceeded');
       const transient =
         response.status === 429 ||
-        response.status === 403 ||
-        response.status >= 500 ||
+          response.status >= 500 ||
         thresholdExceeded;
 
-      if (undeclaredBot || !transient || attempt === RETRY_DELAYS_MS.length) {
+      if (undeclaredBot || response.status === 403 || !transient || attempt === RETRY_DELAYS_MS.length) {
         break;
       }
     } catch (error) {
@@ -155,12 +152,8 @@ export default async (request: Request) => {
     status: response.status,
     headers: {
       'content-type': response.headers.get('content-type') || 'application/json',
-      ...(response.ok
-        ? {
-            'cache-control': upstream.cacheControl,
-            'netlify-cdn-cache-control': `public, durable, ${upstream.cacheControl.replace('public, ', '')}`,
-          }
-        : {}),
+      // Authenticated transport is not cacheable. Cache normalized public results in /api/company.
+      'cache-control': 'private, no-store',
       ...(response.headers.get('retry-after')
         ? { 'retry-after': response.headers.get('retry-after') as string }
         : {}),

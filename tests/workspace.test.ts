@@ -42,3 +42,15 @@ test('the CSV preserves missing values and prevents execution of spreadsheet for
   assert.match(csv,/"cash, debt"/);
   assert.match(csv,/"'=1\+1"/);
 });
+
+test('the SEC bridge uses only an immutable Caldun deploy origin or configured production', async()=>{
+  const {netlifyOrigin}=await import('../src/lib/netlify-origin');
+  const primary='https://caldun.netlify.app';
+  const preview='https://6b109b8cdec074f6869e1f7c--caldun.netlify.app';
+  assert.equal(netlifyOrigin(preview,primary),preview);
+  assert.equal(netlifyOrigin(undefined,primary),primary);
+  assert.equal(netlifyOrigin('https://6b109b8cdec074f6869e1f7c--other.netlify.app',primary),null);
+  assert.equal(netlifyOrigin(preview+'.example.com',primary),null);
+  assert.equal(netlifyOrigin('http://'+preview.slice(8),primary),null);
+  assert.equal(netlifyOrigin(preview),null);
+});

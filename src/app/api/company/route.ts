@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { buildCompanyData } from '@/lib/company-data';
+import { netlifyOrigin } from '@/lib/netlify-origin';
 import type { CompanyFactsPayload } from '@/types/finance';
 
 const SEC_WEB_BASE = 'https://www.sec.gov';
@@ -114,7 +115,6 @@ function shouldUseSecBridge(request: NextRequest) {
 }
 
 async function fetchBridgeJson<T>(
-  request: NextRequest,
   resource: 'tickers' | 'companyfacts',
   cik?: string,
 ): Promise<T> {
@@ -123,7 +123,7 @@ async function fetchBridgeJson<T>(
     throw new SecRequestError('Caldun SEC bridge is not configured.', 500);
   }
 
-  const siteUrl = process.env.URL?.trim();
+  const siteUrl = netlifyOrigin(process.env.CALDUN_BUILD_DEPLOY_URL?.trim(), process.env.URL?.trim());
   if (!siteUrl) {
     throw new SecRequestError('Caldun Netlify site URL is not configured.', 500);
   }
@@ -164,7 +164,7 @@ async function fetchSecResource<T>(
   cik?: string,
 ): Promise<T> {
   if (shouldUseSecBridge(request)) {
-    return fetchBridgeJson<T>(request, resource, cik);
+    return fetchBridgeJson<T>(resource, cik);
   }
 
   const url = resource === 'tickers'
