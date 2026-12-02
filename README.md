@@ -45,3 +45,10 @@ npm run build
 ```
 
 The financial-data selection and DCF engine are kept outside React so they can be tested independently from the interface.
+
+## Analyst workflow
+
+- Load SEC annual fundamentals by ticker. If the live lookup is unavailable, enter the ticker and import an individual SEC Company Facts JSON file. The import is processed in your browser and identifies the file’s issuer and CIK. The typed ticker is not verified from the file.
+- Change the selected scenario in the workspace, edit its assumptions in Forecast, and compare Base, Bear, and Bull in Valuation. Cases start from the same seeded inputs; no case is represented as a prediction.
+- Scenario assumptions and memo text are saved in this browser for each issuer/ticker. Export research as CSV to take the filing data, inputs, outputs and memo with you. This is not synchronized account storage.
+- A healthy release needs successful real-ticker tests on Netlify. A ready deployment, locally imported filing, or local test pass does not prove hosted SEC connectivity.
