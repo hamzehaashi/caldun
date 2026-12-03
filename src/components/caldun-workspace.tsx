@@ -1,7 +1,9 @@
 'use client';
 
-import { FormEvent, useMemo, useState } from 'react';
+import { FormEvent, useEffect, useMemo, useState } from 'react';
+import { importSecFacts } from '@/lib/company-data';
 import { dcf, DEFAULT_ASSUMPTIONS } from '@/lib/model';
+import { CASES, DRAFT_PREFIX, EMPTY_MEMO, initialCases, parseDraft, researchCsv, type Case, type MemoState } from '@/lib/workspace';
 import type {
   AssumptionKey,
   AssumptionSource,
@@ -11,12 +13,6 @@ import type {
 } from '@/types/finance';
 
 type Tab = 'overview' | 'financials' | 'forecast' | 'valuation' | 'memo';
-
-type MemoState = {
-  thesis: string;
-  catalysts: string;
-  risks: string;
-};
 
 const ASSUMPTION_DEFS: Array<{
   key: AssumptionKey;
@@ -121,18 +117,28 @@ export function CaldunWorkspace() {
   const [activeTab, setActiveTab] = useState<Tab>('overview');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const [assumptions, setAssumptions] = useState<Assumptions>({ ...DEFAULT_ASSUMPTIONS });
-  const [sources, setSources] = useState<AssumptionSources>({
+  const [cases, setCases] = useState(() => initialCases({ assumptions: {...DEFAULT_ASSUMPTIONS}, sources: {
     growth: 'default', margin: 'default', tax: 'default', da: 'default',
     capex: 'default', nwc: 'default', wacc: 'default', terminal: 'default',
-  });
-  const [memo, setMemo] = useState<MemoState>({ thesis: '', catalysts: '', risks: '' });
-  const [copied, setCopied] = useState(false);
+  }}));
+  const [activeCase,setActiveCase] = useState<Case>('Base');
+  const [memo, setMemo] = useState<MemoState>(EMPTY_MEMO);
+  const [copyStatus, setCopyStatus] = useState('');
+  const [storageError, setStorageError] = useState(false);
+  const {assumptions,sources} = cases[activeCase];
+  const values = useMemo(() => company
+    ? Object.fromEntries(CASES.map(c => [c,dcf({financials: company.financials,balanceSheet: company.balanceSheet,assumptions:cases[c].assumptions})])) as Record<Case,ReturnType<typeof dcf>>
+    : null, [company,cases]);
+  const result = values?.[activeCase] ?? null;
 
-  const result = useMemo(
-    () => company ? dcf({ financials: company.financials, balanceSheet: company.balanceSheet, assumptions }) : null,
-    [company, assumptions],
-  );
+  useEffect(() => {
+    if (!company) return;
+    try {
+      localStorage.setItem(DRAFT_PREFIX+company.cik+':'+company.ticker, JSON.stringify({
+        version:1,cik:company.cik,ticker:company.ticker,memo,cases,
+      }));
+    } catch { setStorageError(true); }
+  }, [company,memo,cases]);
 
   async function loadCompany(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -163,12 +169,7 @@ export function CaldunWorkspace() {
       if (!data.financials?.length) {
         throw new Error('CALDUN found this filer, but usable annual fundamentals were not available in SEC Company Facts.');
       }
-      const seeded = seedModel(data);
-      setCompany(data);
-      setAssumptions(seeded.assumptions);
-      setSources(seeded.sources);
-      setMemo({ thesis: '', catalysts: '', risks: '' });
-      setActiveTab('overview');
+      openCompany(data);
     } catch (loadError) {
       setError(loadError instanceof Error ? loadError.message : 'Unable to load company.');
     } finally {
@@ -176,17 +177,58 @@ export function CaldunWorkspace() {
     }
   }
 
-  function updateAssumption(key: AssumptionKey, value: number) {
-    setAssumptions((current) => ({ ...current, [key]: value }));
-    setSources((current) => ({ ...current, [key]: 'analyst' }));
+  function openCompany(data:CompanyData) {
+    const seeded = seedModel(data);
+    setCompany(data);
+    setStorageError(false);
+    let draft = null;
+    try {
+      const raw=localStorage.getItem(DRAFT_PREFIX+data.cik+':'+data.ticker);
+      if (raw) draft=parseDraft(raw,data.cik,data.ticker);
+    } catch { setStorageError(true); }
+    setCases(draft?.cases ?? initialCases(seeded));
+    setMemo(draft?.memo ?? EMPTY_MEMO);
+    setActiveCase('Base');
+    setCopyStatus('');
+    setActiveTab('overview');
+  }
+  async function openFile(input: HTMLInputElement) {
+    const file=input.files?.[0];
+    input.value='';
+    if (!file) return;
+    setLoading(true);
+    setError('');
+    try {
+      if(file.size>32_000_000) throw new Error('Use an individual SEC Company Facts JSON file under 32 MB.');
+      openCompany(importSecFacts(await file.text(),ticker));
+    } catch(e) {
+      setError(e instanceof SyntaxError?'That file is not valid SEC Company Facts JSON.':e instanceof Error?e.message:'Unable to read that file.');
+    } finally {setLoading(false);}
   }
 
+  function updateAssumption(key: AssumptionKey, value: number) {
+    if (!Number.isFinite(value)) return;
+    setCases(current=>({...current,[activeCase]:{
+      assumptions:{...current[activeCase].assumptions,[key]:value},
+      sources:{...current[activeCase].sources,[key]:'analyst'},
+    }}));
+  }
+  function exportResearch() {
+    if (!company || !values) return;
+    const csv=researchCsv(company,{version:1,ticker:company.ticker,cik:company.cik,memo,cases},values);
+    const url=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'}));
+    const anchor=document.createElement('a');
+    anchor.href=url;
+    anchor.download=company.ticker+'-caldun-research.csv';
+    anchor.click();
+    window.setTimeout(()=>URL.revokeObjectURL(url),1000);
+  }
   async function copyMemo() {
     if (!company || !result) return;
-    const text = buildMemoText(company, assumptions, result, memo);
-    await navigator.clipboard.writeText(text);
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 1200);
+    try {
+      await navigator.clipboard.writeText(buildMemoText(company, assumptions, result, memo, activeCase));
+      setCopyStatus('Copied');
+    } catch { setCopyStatus('Clipboard unavailable. Use Export CSV.'); }
   }
 
   return (
@@ -227,14 +269,19 @@ export function CaldunWorkspace() {
               </div>
               <div className="helper">US-GAAP SEC filers supported. Annual fundamentals are normalized from SEC Company Facts.</div>
             </form>
-            {error ? <div className="error">{error}</div> : null}
+            {error ? <div className="error" role="alert">{error}</div> : null}
+            <details className="import-panel"><summary>Import an SEC filing data file</summary>
+              <p>Enter its ticker above, then select an individual SEC Company Facts JSON file. The file is read in your browser, not uploaded. Cross-check the ticker against the displayed legal name and CIK.</p>
+              <label>SEC Company Facts JSON <input type="file" accept=".json,application/json" disabled={loading} onChange={event=>void openFile(event.currentTarget)} /></label>
+              <p><a href="https://www.sec.gov/search-filings/edgar-application-programming-interfaces">SEC Company Facts documentation</a></p>
+            </details>
           </section>
         ) : (
           <section className="workspace">
             <div className="company-header">
               <div>
                 <div className="company-kicker"><span>{company.ticker}</span><span>•</span><span>SEC FILER</span></div>
-                <h2>{company.name}</h2>
+                <h2>{company.name}</h2><p className="helper">{company.source} · CIK {company.cik}</p>
               </div>
               <button className="ghost-button" onClick={() => { setCompany(null); setError(''); }}>
                 Analyze another company
@@ -253,16 +300,29 @@ export function CaldunWorkspace() {
               ))}
             </nav>
 
+            {storageError && <p className="helper" role="status">Local storage is unavailable. Export before leaving.</p>}
+            <div className="research-controls">
+              <label>Model scenario <select value={activeCase} onChange={event=>{setActiveCase(event.target.value as Case);setCopyStatus('');}}>
+                {CASES.map(c=><option key={c}>{c}</option>)}
+              </select></label>
+              <button className="ghost-button" onClick={exportResearch}>Export research CSV</button>
+              {!storageError && <span className="helper">Assumptions and memo saved in this browser.</span>}
+            </div>
             {activeTab === 'overview' && <Overview company={company} />}
             {activeTab === 'financials' && <Financials company={company} />}
             {activeTab === 'forecast' && (
               <Forecast company={company} assumptions={assumptions} sources={sources} onChange={updateAssumption} result={result} />
             )}
             {activeTab === 'valuation' && (
-              <Valuation company={company} assumptions={assumptions} result={result} />
+              <><Valuation company={company} assumptions={assumptions} result={result} />
+              <div className="panel scenario-panel">
+                <h3>Scenario comparison</h3><p>All three start with the same inputs, using filing data where available and labeled defaults otherwise. Edit each case independently in Forecast.</p>
+                <div className="table-wrap"><table><thead><tr><th>Scenario</th><th>Revenue growth</th><th>WACC</th><th>Enterprise value</th><th>Implied value per share</th></tr></thead>
+                <tbody>{CASES.map(c=><tr key={c}><th>{c}</th><td>{pct(cases[c].assumptions.growth)}</td><td>{pct(cases[c].assumptions.wacc)}</td><td>{fmtMoney(values?.[c].ev)}</td><td>{values?.[c].error?.message ?? fmtPerShare(values?.[c].perShare)}</td></tr>)}</tbody></table></div>
+              </div></>
             )}
             {activeTab === 'memo' && (
-              <Memo company={company} assumptions={assumptions} result={result} memo={memo} setMemo={setMemo} onCopy={copyMemo} copied={copied} />
+              <Memo company={company} assumptions={assumptions} result={result} memo={memo} setMemo={setMemo} onCopy={copyMemo} copyStatus={copyStatus} activeCase={activeCase} />
             )}
           </section>
         )}
@@ -434,7 +494,7 @@ function Valuation({
   return (
     <section>
       <SectionHeading index="04" title="DCF valuation" subtitle="Translate operating assumptions into an implied equity value." />
-      {result.error ? <div className="model-error standalone"><strong>Cannot calculate base-case DCF</strong><span>{result.error.message}</span></div> : null}
+      {result.error ? <div className="model-error standalone"><strong>Cannot calculate this DCF</strong><span>{result.error.message}</span></div> : null}
       <div className="valuation-grid">
         <div className="panel valuation-card">
           <div className="valuation-hero"><div className="eyebrow-small">IMPLIED VALUE / SHARE</div><strong>{fmtPerShare(result.perShare)}</strong></div>
@@ -485,7 +545,8 @@ function Memo({
   memo,
   setMemo,
   onCopy,
-  copied,
+  copyStatus,
+  activeCase,
 }: {
   company: CompanyData;
   assumptions: Assumptions;
@@ -493,7 +554,8 @@ function Memo({
   memo: MemoState;
   setMemo: React.Dispatch<React.SetStateAction<MemoState>>;
   onCopy: () => void;
-  copied: boolean;
+  copyStatus: string;
+  activeCase: Case;
 }) {
   const history = company.financials.filter((row) => row.revenue != null);
   const first = history[0];
@@ -507,13 +569,13 @@ function Memo({
     <section>
       <SectionHeading index="05" title="Investment memo" subtitle="Model-aware draft. Your analyst writing is preserved while assumptions change." />
       <div className="panel memo-panel">
-        <div className="memo-toolbar"><span>DRAFT — ANALYST REVIEW REQUIRED</span><button className="ghost-button" onClick={onCopy}>{copied ? 'Copied' : 'Copy memo'}</button></div>
+        <div className="memo-toolbar"><span>DRAFT — ANALYST REVIEW REQUIRED</span><button className="ghost-button" onClick={onCopy}>Copy memo</button></div><p className="helper" role="status">{copyStatus}</p>
         <div className="memo">
           <h4>{company.name}</h4>
           <div className="memo-meta">{company.ticker} · CALDUN MODEL DRAFT · {new Date().toLocaleDateString()}</div>
           <h5>Executive summary</h5>
           <p>
-            CALDUN&apos;s current base case uses {pct(assumptions.growth)} annual revenue growth, a {pct(assumptions.margin)} EBIT margin,
+            The {activeCase.toLowerCase()} case uses {pct(assumptions.growth)} annual revenue growth, a {pct(assumptions.margin)} EBIT margin,
             a {pct(assumptions.wacc)} WACC, and {pct(assumptions.terminal)} terminal growth. The model implies {result?.perShare != null
               ? <><strong>{fmtPerShare(result.perShare)}</strong> per share.</>
               : <>no per-share value until the model validation and equity bridge are complete.</>}
@@ -525,14 +587,14 @@ function Memo({
             {' '}Latest operating margin was {fmtPct(last?.operatingMargin)} and filing-derived free cash flow was {fmtMoney(last?.freeCashFlow)}.
           </p>
           <h5>Investment thesis</h5>
-          <textarea value={memo.thesis} onChange={(event) => setMemo((current) => ({ ...current, thesis: event.target.value }))} placeholder="Write the analyst's thesis here. CALDUN should structure the work; the investment judgment remains yours." />
+          <textarea maxLength={20000} value={memo.thesis} onChange={(event) => setMemo((current) => ({ ...current, thesis: event.target.value }))} placeholder="Write the analyst's thesis here. CALDUN should structure the work; the investment judgment remains yours." />
           <h5>Catalysts</h5>
-          <textarea value={memo.catalysts} onChange={(event) => setMemo((current) => ({ ...current, catalysts: event.target.value }))} placeholder="Add catalysts supported by filings, earnings materials, or your research." />
+          <textarea maxLength={20000} value={memo.catalysts} onChange={(event) => setMemo((current) => ({ ...current, catalysts: event.target.value }))} placeholder="Add catalysts supported by filings, earnings materials, or your research." />
           <h5>Risks</h5>
-          <textarea value={memo.risks} onChange={(event) => setMemo((current) => ({ ...current, risks: event.target.value }))} placeholder="Add risks that could invalidate the thesis or forecast assumptions." />
+          <textarea maxLength={20000} value={memo.risks} onChange={(event) => setMemo((current) => ({ ...current, risks: event.target.value }))} placeholder="Add risks that could invalidate the thesis or forecast assumptions." />
           <h5>Valuation</h5>
           <p>
-            The base-case DCF produces enterprise value of {fmtMoney(result?.ev)} and equity value of {fmtMoney(result?.equity)}.
+            The selected case produces enterprise value of {fmtMoney(result?.ev)} and equity value of {fmtMoney(result?.equity)}.
             Review the WACC/terminal-growth sensitivity before using the output in an investment conclusion.
           </p>
         </div>
@@ -546,7 +608,8 @@ function buildMemoText(
   assumptions: Assumptions,
   result: ReturnType<typeof dcf>,
   memo: MemoState,
+  activeCase: Case,
 ) {
   const latest = company.financials.at(-1);
-  return `${company.name} (${company.ticker})\n\nExecutive summary\nBase case: ${pct(assumptions.growth)} revenue growth, ${pct(assumptions.margin)} EBIT margin, ${pct(assumptions.wacc)} WACC, ${pct(assumptions.terminal)} terminal growth. Implied value/share: ${fmtPerShare(result.perShare)}.\n\nHistorical performance\nLatest annual revenue: ${fmtMoney(latest?.revenue)}. Operating margin: ${fmtPct(latest?.operatingMargin)}. Free cash flow: ${fmtMoney(latest?.freeCashFlow)}.\n\nInvestment thesis\n${memo.thesis || '[Not yet written]'}\n\nCatalysts\n${memo.catalysts || '[Not yet written]'}\n\nRisks\n${memo.risks || '[Not yet written]'}\n\nValuation\nEnterprise value: ${fmtMoney(result.ev)}. Equity value: ${fmtMoney(result.equity)}.\n`;
+  return `${company.name} (${company.ticker})\n\nExecutive summary\n${activeCase} case: ${pct(assumptions.growth)} revenue growth, ${pct(assumptions.margin)} EBIT margin, ${pct(assumptions.wacc)} WACC, ${pct(assumptions.terminal)} terminal growth. Implied value/share: ${fmtPerShare(result.perShare)}.\n\nHistorical performance\nLatest annual revenue: ${fmtMoney(latest?.revenue)}. Operating margin: ${fmtPct(latest?.operatingMargin)}. Free cash flow: ${fmtMoney(latest?.freeCashFlow)}.\n\nInvestment thesis\n${memo.thesis || '[Not yet written]'}\n\nCatalysts\n${memo.catalysts || '[Not yet written]'}\n\nRisks\n${memo.risks || '[Not yet written]'}\n\nValuation\nEnterprise value: ${fmtMoney(result.ev)}. Equity value: ${fmtMoney(result.equity)}.\n`;
 }

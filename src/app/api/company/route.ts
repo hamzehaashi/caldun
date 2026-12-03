@@ -1,14 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
-import {
-  getPeriodValue,
-  instantForTagsAtDate,
-  latestInstantForTags,
-  latestPeriodEnd,
-  seriesForTags,
-  sumNullable,
-  sumShareClassesAtDate,
-} from '@/lib/sec-data';
-import type { CompanyFact, CompanyFactsPayload, SecUnit } from '@/types/finance';
+import { buildCompanyData } from '@/lib/company-data';
+import { netlifyOrigin } from '@/lib/netlify-origin';
+import type { CompanyFactsPayload } from '@/types/finance';
 
 const SEC_WEB_BASE = 'https://www.sec.gov';
 const SEC_DATA_BASE = 'https://data.sec.gov';
@@ -122,7 +115,6 @@ function shouldUseSecBridge(request: NextRequest) {
 }
 
 async function fetchBridgeJson<T>(
-  request: NextRequest,
   resource: 'tickers' | 'companyfacts',
   cik?: string,
 ): Promise<T> {
@@ -131,7 +123,7 @@ async function fetchBridgeJson<T>(
     throw new SecRequestError('Caldun SEC bridge is not configured.', 500);
   }
 
-  const siteUrl = process.env.URL?.trim();
+  const siteUrl = netlifyOrigin(process.env.CALDUN_BUILD_DEPLOY_URL?.trim(), process.env.URL?.trim());
   if (!siteUrl) {
     throw new SecRequestError('Caldun Netlify site URL is not configured.', 500);
   }
@@ -172,7 +164,7 @@ async function fetchSecResource<T>(
   cik?: string,
 ): Promise<T> {
   if (shouldUseSecBridge(request)) {
-    return fetchBridgeJson<T>(request, resource, cik);
+    return fetchBridgeJson<T>(resource, cik);
   }
 
   const url = resource === 'tickers'
@@ -182,13 +174,6 @@ async function fetchSecResource<T>(
   return fetchDirectJson<T>(url, revalidate);
 }
 
-function firstPeriodItem(endDate: string, ...maps: Array<Map<string, SecUnit>>): SecUnit | null {
-  for (const map of maps) {
-    const item = map.get(endDate);
-    if (item) return item;
-  }
-  return null;
-}
 
 export async function GET(request: NextRequest) {
   try {
@@ -218,185 +203,8 @@ export async function GET(request: NextRequest) {
       cik,
     );
 
-    const gaap = (payload.facts?.['us-gaap'] || {}) as Record<string, CompanyFact>;
-    const dei = (payload.facts?.dei || {}) as Record<string, CompanyFact>;
-
-    const revenue = seriesForTags(gaap, [
-      'RevenueFromContractWithCustomerExcludingAssessedTax',
-      'Revenues',
-      'SalesRevenueNet',
-      'SalesRevenueGoodsNet',
-    ]);
-    const operatingIncome = seriesForTags(gaap, ['OperatingIncomeLoss']);
-    const netIncome = seriesForTags(gaap, ['NetIncomeLoss', 'ProfitLoss']);
-    const operatingCashFlow = seriesForTags(gaap, [
-      'NetCashProvidedByUsedInOperatingActivities',
-    ]);
-    const capex = seriesForTags(gaap, ['PaymentsToAcquirePropertyPlantAndEquipment']);
-    const da = seriesForTags(gaap, [
-      'DepreciationDepletionAndAmortization',
-      'DepreciationDepletionAndAmortizationPropertyPlantAndEquipment',
-      'Depreciation',
-    ]);
-
-    const revenuePeriodEnds = [...revenue.keys()]
-      .filter(Boolean)
-      .sort((a, b) => a.localeCompare(b));
-    const fallbackPeriodEnds = [
-      ...new Set([
-        ...operatingIncome.keys(),
-        ...netIncome.keys(),
-        ...operatingCashFlow.keys(),
-      ]),
-    ]
-      .filter(Boolean)
-      .sort((a, b) => a.localeCompare(b));
-
-    const periodEnds = (revenuePeriodEnds.length ? revenuePeriodEnds : fallbackPeriodEnds).slice(-5);
-
-    const financials = periodEnds.map((periodEnd) => {
-      const rev = getPeriodValue(revenue, periodEnd);
-      const op = getPeriodValue(operatingIncome, periodEnd);
-      const ni = getPeriodValue(netIncome, periodEnd);
-      const ocf = getPeriodValue(operatingCashFlow, periodEnd);
-      const cx = getPeriodValue(capex, periodEnd);
-      const depreciation = getPeriodValue(da, periodEnd);
-      const period = firstPeriodItem(
-        periodEnd,
-        revenue,
-        operatingIncome,
-        netIncome,
-        operatingCashFlow,
-      );
-
-      return {
-        year: Number(periodEnd.slice(0, 4)),
-        periodStart: period?.start || null,
-        periodEnd,
-        revenue: rev,
-        operatingIncome: op,
-        netIncome: ni,
-        operatingCashFlow: ocf,
-        capex: cx,
-        depreciationAndAmortization: depreciation,
-        freeCashFlow: ocf !== null && cx !== null ? ocf - cx : null,
-        operatingMargin: rev && op !== null ? op / rev : null,
-      };
-    });
-
-    const asOf = latestPeriodEnd(revenue, operatingIncome, netIncome, operatingCashFlow) ?? periodEnds.at(-1) ?? null;
-
-    const cashItem = asOf
-      ? instantForTagsAtDate(
-          gaap,
-          [
-            'CashAndCashEquivalentsAtCarryingValue',
-            'CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents',
-          ],
-          asOf,
-        )
-      : null;
-
-    const totalLongDebtItem = asOf
-      ? instantForTagsAtDate(
-          gaap,
-          ['LongTermDebtAndFinanceLeaseObligations', 'LongTermDebt'],
-          asOf,
-        )
-      : null;
-
-    const debtCurrentItem = asOf
-      ? instantForTagsAtDate(
-          gaap,
-          [
-            'LongTermDebtAndFinanceLeaseObligationsCurrent',
-            'LongTermDebtCurrent',
-          ],
-          asOf,
-        )
-      : null;
-
-    const debtLongItem = asOf
-      ? instantForTagsAtDate(
-          gaap,
-          ['LongTermDebtAndFinanceLeaseObligationsNoncurrent', 'LongTermDebtNoncurrent'],
-          asOf,
-        )
-      : null;
-
-    const shortTermBorrowingsItem = asOf
-      ? instantForTagsAtDate(
-          gaap,
-          ['ShortTermBorrowings', 'CommercialPaper'],
-          asOf,
-        )
-      : null;
-
-    const longDebt = totalLongDebtItem?.val ??
-      sumNullable(debtCurrentItem?.val ?? null, debtLongItem?.val ?? null);
-    const debt = sumNullable(longDebt, shortTermBorrowingsItem?.val ?? null);
-
-    let shares: number | null = null;
-    let sharesAsOf: string | null = null;
-
-    if (asOf) {
-      const deiShares = instantForTagsAtDate(
-        dei,
-        ['EntityCommonStockSharesOutstanding'],
-        asOf,
-        ['shares'],
-      );
-      if (deiShares) {
-        shares = deiShares.val;
-        sharesAsOf = deiShares.end || asOf;
-      } else {
-        const classTotal = sumShareClassesAtDate(gaap.CommonStockSharesOutstanding, asOf);
-        if (classTotal !== null) {
-          shares = classTotal;
-          sharesAsOf = asOf;
-        }
-      }
-    }
-
-    if (shares === null) {
-      const latestDeiShares = latestInstantForTags(
-        dei,
-        ['EntityCommonStockSharesOutstanding'],
-        ['shares'],
-      );
-      if (latestDeiShares) {
-        shares = latestDeiShares.val;
-        sharesAsOf = latestDeiShares.end || null;
-      } else {
-        const latestGaapShares = latestInstantForTags(
-          gaap,
-          ['CommonStockSharesOutstanding'],
-          ['shares'],
-        );
-        if (latestGaapShares?.end) {
-          shares =
-            sumShareClassesAtDate(gaap.CommonStockSharesOutstanding, latestGaapShares.end) ??
-            latestGaapShares.val;
-          sharesAsOf = latestGaapShares.end;
-        }
-      }
-    }
-
     return NextResponse.json(
-      {
-        ticker,
-        cik,
-        name: payload.entityName || company.title,
-        financials,
-        balanceSheet: {
-          asOf,
-          cash: cashItem?.val ?? null,
-          debt,
-          sharesOutstanding: shares,
-          sharesAsOf,
-        },
-        source: 'SEC Company Facts',
-      },
+      buildCompanyData(payload,ticker,cik,company.title),
       {
         headers: {
           'Cache-Control': 'public, max-age=300, s-maxage=21600, stale-while-revalidate=86400',
