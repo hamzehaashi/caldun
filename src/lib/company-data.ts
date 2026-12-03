@@ -22,8 +22,10 @@ export function buildCompanyData(payload: CompanyFactsPayload, ticker: string, c
     const dei = (payload.facts?.dei || {}) as Record<string, CompanyFact>;
 
     const revenue = seriesForTags(gaap, [
-      'RevenueFromContractWithCustomerExcludingAssessedTax',
+      // Prefer the filed consolidated total to sales from customer contracts.
+      // E.g. Walmart's total also includes membership and other income.
       'Revenues',
+      'RevenueFromContractWithCustomerExcludingAssessedTax',
       'SalesRevenueNet',
       'SalesRevenueGoodsNet',
     ]);

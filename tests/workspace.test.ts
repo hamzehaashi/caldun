@@ -54,3 +54,19 @@ test('the SEC bridge uses only an immutable Caldun deploy origin or configured p
   assert.equal(netlifyOrigin('http://'+preview.slice(8),primary),null);
   assert.equal(netlifyOrigin(preview),null);
 });
+
+test('prefers filed total revenue to net sales and falls back to contract revenue when no total exists', () => {
+  const walmart2026 = {start:'2025-02-01',end:'2026-01-31',fp:'FY',form:'10-K',filed:'2026-03-13'};
+  const walmart2025 = {...walmart2026,start:'2024-02-01',end:'2025-01-31'};
+  const walmart = importSecFacts(JSON.stringify({
+    cik:104169,entityName:'Walmart Inc.',facts:{'us-gaap':{
+      Revenues:{units:{USD:[{...walmart2026,val:713_163_000_000}]}},
+      RevenueFromContractWithCustomerExcludingAssessedTax:{units:{USD:[
+        {...walmart2025,val:674_538_000_000},
+        {...walmart2026,val:706_413_000_000},
+      ]}},
+    }},
+  }), 'WMT');
+  assert.equal(walmart.financials.find(row => row.periodEnd === '2026-01-31')?.revenue,713_163_000_000);
+  assert.equal(walmart.financials.find(row => row.periodEnd === '2025-01-31')?.revenue,674_538_000_000);
+});
